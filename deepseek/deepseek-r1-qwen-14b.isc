@@ -1,12 +1,12 @@
-isc_project_id = "<project-id>"
-experiment_name = "deepseek-r1-qwen-14b"
-gpus = 8
+isc_project_id = "prj-beautiful-plucky-amount-250802"
+experiment_name = "deepseek-r1-qwen-14b-sft-v0"
+gpus = 16
 compute_mode = "cycle"
-dataset_id_list = ["uds-visual-water-soup-250513", "uds-brazen-meowing-munchkin-250513"]
+dataset_id_list = ["uds-three-pale-accelerator-250802", "uds-brazen-meowing-munchkin-250513", "uds-leaf-various-bosworth-250513"]
 command = '''
 source /root/.deepseek/bin/activate && 
 torchrun --nnodes=$NNODES --nproc-per-node=$N_PROC 
 --master_addr=$MASTER_ADDR --master_port=$MASTER_PORT --node_rank=$RANK 
 /root/isc-demos/deepseek/train.py 
---dataset-id uds-visual-water-soup-250513	
---model-dataset-id uds-brazen-meowing-munchkin-250513'''
+--dataset-id   uds-three-pale-accelerator-250802	
+--model-dataset-id uds-leaf-various-bosworth-250513 --batch-size 1'''

@@ -113,23 +113,25 @@ if __name__ == "__main__":
     optimizer = torch.optim.AdamW(trainable_params, lr=1e-5)
 
     # prepare dataset and utilities
-    train_data_path = f"/data/{args.dataset_id}/train-00000-of-00001.parquet"
-    test_data_path = f"/data/{args.dataset_id}/test-00000-of-00001.parquet"
-    dataset = load_dataset("parquet", data_files={"train": train_data_path, "test": test_data_path}, cache_dir="/tmp/wiki_qa")
+    train_data_path = f"/root/datasets/arc-sft-v0/data/train-00000-of-00001.parquet"
+    test_data_path = f"/root/datasets/arc-sft-v0/data/test-00000-of-00001.parquet"
+    dataset = load_dataset("parquet", data_files={"train": train_data_path, "test": test_data_path}, cache_dir="/tmp/arc_sft")
 
-    def preprocess_function(examples):
-        # Combine question and answer into a single text
-        texts = [f"Question: {q}\nAnswer: {a}" for q, a in zip(examples['question'], examples['answer'])]
-        
-        # Tokenize with padding and truncation
+    def preprocess_function(example):        
+   
+        text = tokenizer.apply_chat_template(
+            [*example["prompt"], *example["completion"]],
+            tokenize=False,
+            add_generation_prompt=False,
+        )
         encodings = tokenizer(
-            texts,
+            text,
             truncation=True,
-            max_length=512,
+            max_length=2048,
             padding="max_length",
             return_tensors=None
         )
-        
+
         # Create labels for causal language modeling (shift input_ids right)
         encodings["labels"] = encodings["input_ids"].copy()
         
@@ -137,12 +139,12 @@ if __name__ == "__main__":
 
     # Process dataset
     tokenized_train_dataset = dataset["train"].map(
-        preprocess_function, batched=True,
+        preprocess_function, batched=False,
         remove_columns=dataset["train"].column_names, desc="Tokenizing and preprocessing train dataset"
     )
 
     tokenized_test_dataset = dataset["test"].map(
-        preprocess_function, batched=True,
+        preprocess_function, batched=False,
         remove_columns=dataset["test"].column_names, desc="Tokenizing and preprocessing test dataset"
     )
 
@@ -194,6 +196,7 @@ if __name__ == "__main__":
     # training
     num_epochs = 10
     save_every_steps = 20
+    gradient_accumulation_steps = args.gradient_accumulation_steps
 
     for epoch in range(train_dataloader.sampler.epoch, num_epochs):
 
@@ -201,31 +204,45 @@ if __name__ == "__main__":
         test_dataloader.sampler.set_epoch(epoch)
         
         model.train()
+        accumulation_step = 0
+        
         for batch in train_dataloader:
 
             step = train_dataloader.sampler.progress // train_dataloader.batch_size
             is_last_step = (step + 1) == len(train_dataloader)
-            is_save_step = ((step + 1) % save_every_steps == 0) or is_last_step
+            
+            # Calculate effective step for gradient accumulation
+            effective_step = step // gradient_accumulation_steps
+            is_accumulation_step = (accumulation_step + 1) % gradient_accumulation_steps == 0 or is_last_step
+            is_save_step = ((effective_step + 1) % save_every_steps == 0) and is_accumulation_step
 
             # Move batch to device
             input_ids = batch["input_ids"].to(torch.cuda.current_device())
             attention_mask = batch["attention_mask"].to(torch.cuda.current_device())
             labels = batch["labels"].to(torch.cuda.current_device())
 
-            # forward, backward, update
+            # forward, backward, accumulate gradients
             outputs = model(input_ids, attention_mask=attention_mask, labels=labels)
             loss = outputs.loss
-            loss.backward()
-            optimizer.step()
+            # Scale loss by accumulation steps to maintain same effective learning rate
+            scaled_loss = loss / gradient_accumulation_steps
+            scaled_loss.backward()
+            
             train_dataloader.sampler.advance(len(input_ids))
-            optimizer.zero_grad()
+            accumulation_step += 1
 
             # synchronize loss for reporting
             sync_loss = loss
             dist.all_reduce(sync_loss)
             train_loss += sync_loss.item()
 
-            timer.report(f"Epoch [{epoch}] train step [{step} / {len(train_dataloader)}] loss: {sync_loss.item():.3f}")
+            timer.report(f"Epoch [{epoch}] train step [{step} / {len(train_dataloader)}] (accum {accumulation_step % gradient_accumulation_steps}/{gradient_accumulation_steps}) loss: {sync_loss.item():.3f}")
+
+            # Only update optimizer every gradient_accumulation_steps or on last step
+            if is_accumulation_step:
+                optimizer.step()
+                optimizer.zero_grad()
+                accumulation_step = 0  # Reset accumulation counter
 
             if is_save_step:
 
