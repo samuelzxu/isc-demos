@@ -194,7 +194,7 @@ if __name__ == "__main__":
     state_dict = { "app": AppState(model, optimizer) }
 
     # training
-    num_epochs = 10
+    num_epochs = 20
     save_every_steps = 20
     gradient_accumulation_steps = args.gradient_accumulation_steps
 
